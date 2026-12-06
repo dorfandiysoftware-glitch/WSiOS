@@ -1,0 +1,108 @@
+From c2073110488ce89d44420dfbdd87b45550bd3212 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 16:57:09 +0200
+Subject: [PATCH 3/5] core_foundation: CFURLCreateStringByAddingPercentEscapes,
+ CFBundleGetIdentifier, kCFBundleIdentifierKey
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YJA6PigUCoctQqQv7pn6SK
+---
+ src/frameworks/core_foundation/cf_bundle.rs | 10 +++++
+ src/frameworks/core_foundation/cf_url.rs    | 45 +++++++++++++++++++++
+ 2 files changed, 55 insertions(+)
+
+diff --git a/src/frameworks/core_foundation/cf_bundle.rs b/src/frameworks/core_foundation/cf_bundle.rs
+index 2925350..4334d9c 100644
+--- a/src/frameworks/core_foundation/cf_bundle.rs
++++ b/src/frameworks/core_foundation/cf_bundle.rs
+@@ -27,6 +27,10 @@ pub const CONSTANTS: ConstantExports = &[
+         "_kCFBundleVersionKey",
+         HostConstant::NSString(kCFBundleVersionKey),
+     ),
++    (
++        "_kCFBundleIdentifierKey",
++        HostConstant::NSString("CFBundleIdentifier"),
++    ),
+     (
+         "_kCFBundleExecutableKey",
+         HostConstant::NSString(kCFBundleExecutableKey),
+@@ -39,6 +43,11 @@ fn CFBundleGetMainBundle(env: &mut Environment) -> CFBundleRef {
+     msg_class![env; NSBundle mainBundle]
+ }
+ 
++fn CFBundleGetIdentifier(env: &mut Environment, bundle: CFBundleRef) -> CFStringRef {
++    // [WSiOS patch]
++    msg![env; bundle bundleIdentifier]
++}
++
+ fn CFBundleGetInfoDictionary(env: &mut Environment, bundle: CFBundleRef) -> CFDictionaryRef {
+     msg![env; bundle infoDictionary]
+ }
+@@ -190,6 +199,7 @@ fn CFBundleCopyLocalizedString(
+ 
+ pub const FUNCTIONS: FunctionExports = &[
+     export_c_func!(CFBundleGetMainBundle()),
++    export_c_func!(CFBundleGetIdentifier(_)),
+     export_c_func!(CFBundleGetInfoDictionary(_)),
+     export_c_func!(CFBundleGetValueForInfoDictionaryKey(_, _)),
+     export_c_func!(CFBundleGetVersionNumber(_)),
+diff --git a/src/frameworks/core_foundation/cf_url.rs b/src/frameworks/core_foundation/cf_url.rs
+index 4435cc4..bf6283e 100644
+--- a/src/frameworks/core_foundation/cf_url.rs
++++ b/src/frameworks/core_foundation/cf_url.rs
+@@ -194,7 +194,52 @@ fn CFURLHasDirectoryPath(env: &mut Environment, url: CFURLRef) -> bool {
+         || msg![env; last isEqual:(get_static_str(env, ".."))]
+ }
+ 
++/// [WSiOS patch] `CFURLCreateStringByAddingPercentEscapes()`.
++/// Escapes bytes that are not legal in a URL, plus anything listed in
++/// `legal_to_escape`; bytes listed in `leave_unescaped` are kept as they are.
++pub fn CFURLCreateStringByAddingPercentEscapes(
++    env: &mut Environment,
++    _allocator: CFAllocatorRef,
++    original: CFStringRef,
++    leave_unescaped: CFStringRef,
++    legal_to_escape: CFStringRef,
++    encoding: CFStringEncoding,
++) -> CFStringRef {
++    if original.is_null() {
++        return Ptr::null();
++    }
++    let ns_enc = CFStringConvertEncodingToNSStringEncoding(env, encoding);
++    assert!(ns_enc == NSUTF8StringEncoding || encoding == kCFStringEncodingASCII); // TODO: other encodings
++    let orig = to_rust_string(env, original).into_owned();
++    let leave: Vec<u8> = if leave_unescaped.is_null() {
++        Vec::new()
++    } else {
++        to_rust_string(env, leave_unescaped).as_bytes().to_vec()
++    };
++    let esc: Vec<u8> = if legal_to_escape.is_null() {
++        Vec::new()
++    } else {
++        to_rust_string(env, legal_to_escape).as_bytes().to_vec()
++    };
++    let mut out = String::new();
++    for &b in orig.as_bytes() {
++        let legal = b.is_ascii_alphanumeric() || b"-_.~!*'();:@&=+$,/?#[]".contains(&b);
++        let escape = if leave.contains(&b) {
++            false
++        } else {
++            !legal || esc.contains(&b)
++        };
++        if escape {
++            out.push_str(&format!("%{:02X}", b));
++        } else {
++            out.push(b as char);
++        }
++    }
++    crate::frameworks::foundation::ns_string::from_rust_string(env, out)
++}
++
+ pub const FUNCTIONS: FunctionExports = &[
++    export_c_func!(CFURLCreateStringByAddingPercentEscapes(_, _, _, _, _)),
+     export_c_func!(CFURLGetFileSystemRepresentation(_, _, _, _)),
+     export_c_func!(CFURLCreateFromFileSystemRepresentation(_, _, _, _)),
+     export_c_func!(CFURLCreateWithBytes(_, _, _, _, _)),
+-- 
+2.43.0
+

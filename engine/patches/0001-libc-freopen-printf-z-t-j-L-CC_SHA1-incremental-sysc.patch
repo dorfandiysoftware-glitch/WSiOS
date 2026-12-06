@@ -1,0 +1,222 @@
+From 586bda4e1abc6ce591d8a0bca65964a5448e74d1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 16:57:09 +0200
+Subject: [PATCH 1/5] libc: freopen, printf %z/%t/%j/%L, CC_SHA1 incremental,
+ sysctl boottime/cpufrequency_max
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YJA6PigUCoctQqQv7pn6SK
+---
+ src/libc/crypto.rs       | 31 +++++++++++++++++
+ src/libc/stdio.rs        | 72 ++++++++++++++++++++++++++++++++++++++++
+ src/libc/stdio/printf.rs | 15 ++++++++-
+ src/libc/sysctl.rs       |  6 +++-
+ 4 files changed, 122 insertions(+), 2 deletions(-)
+
+diff --git a/src/libc/crypto.rs b/src/libc/crypto.rs
+index 730abaf..20500b4 100644
+--- a/src/libc/crypto.rs
++++ b/src/libc/crypto.rs
+@@ -16,10 +16,13 @@ use std::collections::HashMap;
+ // TODO: struct definition
+ #[allow(non_camel_case_types)]
+ struct CC_MD5_CTX {}
++#[allow(non_camel_case_types)]
++struct CC_SHA1_CTX {}
+ 
+ #[derive(Default)]
+ pub struct State {
+     md5_contexts: HashMap<MutPtr<CC_MD5_CTX>, Md5>,
++    sha1_contexts: HashMap<MutPtr<CC_SHA1_CTX>, Sha1>,
+ }
+ impl State {
+     fn get_mut(env: &mut Environment) -> &mut Self {
+@@ -70,10 +73,38 @@ fn CC_SHA1(env: &mut Environment, data: ConstVoidPtr, len: u32, md: MutPtr<u8>)
+     md
+ }
+ 
++// [WSiOS patch] Incremental SHA-1, same approach as MD5 above.
++fn CC_SHA1_Init(env: &mut Environment, ctx: MutPtr<CC_SHA1_CTX>) -> i32 {
++    State::get_mut(env).sha1_contexts.insert(ctx, Sha1::new());
++    1
++}
++
++fn CC_SHA1_Update(
++    env: &mut Environment,
++    ctx: MutPtr<CC_SHA1_CTX>,
++    data: ConstVoidPtr,
++    len: u32,
++) -> i32 {
++    let mut hasher = env.libc_state.crypto.sha1_contexts.remove(&ctx).unwrap();
++    hasher.update(env.mem.bytes_at(data.cast(), len));
++    env.libc_state.crypto.sha1_contexts.insert(ctx, hasher);
++    1
++}
++
++fn CC_SHA1_Final(env: &mut Environment, md: MutPtr<u8>, ctx: MutPtr<CC_SHA1_CTX>) -> i32 {
++    let hasher = State::get_mut(env).sha1_contexts.remove(&ctx).unwrap();
++    let digest = hasher.finalize();
++    env.mem.bytes_at_mut(md, 20).copy_from_slice(&digest[..]);
++    1
++}
++
+ pub const FUNCTIONS: FunctionExports = &[
+     export_c_func!(CC_MD5_Init(_)),
+     export_c_func!(CC_MD5_Update(_, _, _)),
+     export_c_func!(CC_MD5_Final(_, _)),
+     export_c_func!(CC_MD5(_, _, _)),
+     export_c_func!(CC_SHA1(_, _, _)),
++    export_c_func!(CC_SHA1_Init(_)),
++    export_c_func!(CC_SHA1_Update(_, _, _)),
++    export_c_func!(CC_SHA1_Final(_, _)),
+ ];
+diff --git a/src/libc/stdio.rs b/src/libc/stdio.rs
+index 89313b3..57a84df 100644
+--- a/src/libc/stdio.rs
++++ b/src/libc/stdio.rs
+@@ -170,6 +170,77 @@ fn fopen(env: &mut Environment, filename: ConstPtr<u8>, mode: ConstPtr<u8>) -> M
+     }
+ }
+ 
++/// `freopen()`: reuse an existing `FILE` for a different file. Apps use this
++/// mostly to redirect `stdout`/`stderr` to a log file.
++///
++/// Only the "new filename" form is supported; the NULL-filename form (change
++/// mode of an open stream) is tolerated and leaves the stream as it is.
++/// [WSiOS patch]
++fn freopen(
++    env: &mut Environment,
++    filename: ConstPtr<u8>,
++    mode: ConstPtr<u8>,
++    file_ptr: MutPtr<FILE>,
++) -> MutPtr<FILE> {
++    set_errno(env, 0);
++
++    if file_ptr.is_null() {
++        return Ptr::null();
++    }
++    _touchHLE_check_file_object_lock(env, file_ptr);
++
++    if filename.is_null() {
++        log!("freopen(NULL, ...): changing the mode of an open stream is not supported, ignoring");
++        return file_ptr;
++    }
++
++    // Same tolerance for unknown mode flags as fopen().
++    let mode = env.mem.cstr_at(mode);
++    let [basic_mode @ (b'r' | b'w' | b'a'), flags @ ..] = mode else {
++        log!("freopen(): unexpected or missing mode first character: {:?}", mode.first());
++        return Ptr::null();
++    };
++    let plus = flags.contains(&b'+');
++    let open_flags = match (basic_mode, plus) {
++        (b'r', false) => O_RDONLY,
++        (b'r', true) => O_RDWR,
++        (b'w', false) => O_WRONLY | O_CREAT | O_TRUNC,
++        (b'w', true) => O_RDWR | O_CREAT | O_TRUNC,
++        (b'a', false) => O_WRONLY | O_APPEND | O_CREAT,
++        (b'a', true) => O_RDWR | O_APPEND | O_CREAT,
++        _ => unreachable!(),
++    };
++
++    // Make sure a lazily-created standard stream has its host object.
++    _ = env
++        .libc_state
++        .stdio
++        .get_file_host_obj_mut(&mut env.mem, file_ptr);
++
++    let FILE { fd: old_fd } = env.mem.read(file_ptr);
++    let new_fd = posix_io::open_direct(env, filename, open_flags);
++    if new_fd == -1 {
++        // Like the C standard says: the original stream is closed on failure.
++        // Standard descriptors are left alone so later writes don't hit a
++        // dangling descriptor.
++        if !matches!(old_fd, STDIN_FILENO | STDOUT_FILENO | STDERR_FILENO) {
++            posix_io::close(env, old_fd);
++        }
++        return Ptr::null();
++    }
++
++    if !matches!(old_fd, STDIN_FILENO | STDOUT_FILENO | STDERR_FILENO) {
++        posix_io::close(env, old_fd);
++    }
++    env.mem.write(file_ptr, FILE { fd: new_fd });
++    let host_obj = env
++        .libc_state
++        .stdio
++        .get_file_host_obj_mut(&mut env.mem, file_ptr);
++    host_obj.pushbacks.clear();
++    file_ptr
++}
++
+ fn fread(
+     env: &mut Environment,
+     mut buffer: MutVoidPtr,
+@@ -748,6 +819,7 @@ pub const CONSTANTS: ConstantExports = &[
+ pub const FUNCTIONS: FunctionExports = &[
+     // Standard C functions
+     export_c_func!(fopen(_, _)),
++    export_c_func!(freopen(_, _, _)),
+     export_c_func!(fread(_, _, _, _)),
+     export_c_func!(fgetc(_)),
+     export_c_func!(getc(_)),
+diff --git a/src/libc/stdio/printf.rs b/src/libc/stdio/printf.rs
+index 951dfb3..d8913b9 100644
+--- a/src/libc/stdio/printf.rs
++++ b/src/libc/stdio/printf.rs
+@@ -147,7 +147,20 @@ pub fn printf_inner<const NS_LOG: bool, F: Fn(&Mem, GuestUSize) -> u8>(
+                 format_char_idx += 1;
+                 Some("ll")
+             }
+-            b'j' | b'z' | b't' | b'L' => unimplemented!(),
++            // [WSiOS patch] On 32-bit ARM size_t/ptrdiff_t are `long`-sized,
++            // intmax_t is 64-bit and long double is the same as double.
++            b'z' | b't' => {
++                format_char_idx += 1;
++                Some("l")
++            }
++            b'j' => {
++                format_char_idx += 1;
++                Some("ll")
++            }
++            b'L' => {
++                format_char_idx += 1;
++                None
++            }
+             _ => None,
+         };
+ 
+diff --git a/src/libc/sysctl.rs b/src/libc/sysctl.rs
+index 56fd12a..0610e02 100644
+--- a/src/libc/sysctl.rs
++++ b/src/libc/sysctl.rs
+@@ -52,7 +52,7 @@ enum SysCtlNamePath {
+ // Clippy complains about the type.
+ // Below values corresponds to the original iPhone.
+ // Reference https://www.mail-archive.com/misc@openbsd.org/msg80988.html
+-static SYSCTL_VALUES: [(SysCtlNamePath, &str, SysInfoType); 18] = [
++static SYSCTL_VALUES: [(SysCtlNamePath, &str, SysInfoType); 21] = [
+     // Generic CPU, I/O
+     (SysCtlNamePath::Length2(CTL_HW, HW_MACHINE), "hw.machine", SysInfoType::String(b"iPhone1,1")),
+     (SysCtlNamePath::Length2(CTL_HW, HW_MODEL), "hw.model", SysInfoType::String(b"M68AP")),
+@@ -60,6 +60,8 @@ static SYSCTL_VALUES: [(SysCtlNamePath, &str, SysInfoType); 18] = [
+     (SysCtlNamePath::Undefined, "hw.cputype", SysInfoType::Int32(12)),
+     (SysCtlNamePath::Undefined, "hw.cpusubtype", SysInfoType::Int32(6)),
+     (SysCtlNamePath::Length2(CTL_HW, HW_CPU_FREQ), "hw.cpufrequency", SysInfoType::Int64(412000000)),
++    (SysCtlNamePath::Undefined, "hw.cpufrequency_max", SysInfoType::Int64(412000000)), // [WSiOS patch]
++    (SysCtlNamePath::Undefined, "hw.cpufrequency_min", SysInfoType::Int64(412000000)), // [WSiOS patch]
+     (SysCtlNamePath::Length2(CTL_HW, HW_BUS_FREQ), "hw.busfrequency", SysInfoType::Int64(103000000)),
+     (SysCtlNamePath::Length2(CTL_HW, HW_PHYSMEM), "hw.physmem", SysInfoType::Int32(121634816)),
+     (SysCtlNamePath::Length2(CTL_HW, HW_USERMEM), "hw.usermem", SysInfoType::Int32(93564928)),
+@@ -72,6 +74,8 @@ static SYSCTL_VALUES: [(SysCtlNamePath, &str, SysInfoType); 18] = [
+     (SysCtlNamePath::Length2(CTL_KERN, KERN_HOSTNAME), "kern.hostname", SysInfoType::String(b"touchHLE")), // this is arbitrary
+     (SysCtlNamePath::Length2(CTL_KERN, KERN_VERSION), "kern.version", SysInfoType::String(b"Darwin Kernel Version 10.0.0d3: Wed May 13 22:11:58 PDT 2009; root:xnu-1357.2.89~4/RELEASE_ARM_S5L8900X")),
+     (SysCtlNamePath::Length2(CTL_KERN, KERN_OSVERSION), "kern.osversion", SysInfoType::String(b"7A341")),
++    // [WSiOS patch] struct timeval { tv_sec = 1700000000, tv_usec = 0 }
++    (SysCtlNamePath::Length2(CTL_KERN, 21), "kern.boottime", SysInfoType::Int64(1700000000)),
+     // Last 0 here is an unnamed placeholder
+     (SysCtlNamePath::Length4(CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0), "kern.proc.all", SysInfoType::Struct),
+ ];
+-- 
+2.43.0
+

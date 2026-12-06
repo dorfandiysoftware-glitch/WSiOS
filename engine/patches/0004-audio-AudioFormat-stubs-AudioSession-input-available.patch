@@ -1,0 +1,117 @@
+From ba005b4dfc045c76a11b5883a84d8e67993e4560 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 16:57:09 +0200
+Subject: [PATCH 4/5] audio: AudioFormat stubs, AudioSession input-available
+ and route properties
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YJA6PigUCoctQqQv7pn6SK
+---
+ src/frameworks/audio_toolbox.rs               |  1 +
+ .../audio_toolbox/audio_services.rs           | 41 +++++++++++++++++++
+ src/frameworks/audio_toolbox/audio_session.rs | 14 +++++++
+ 3 files changed, 56 insertions(+)
+
+diff --git a/src/frameworks/audio_toolbox.rs b/src/frameworks/audio_toolbox.rs
+index d3d95db..f86795f 100644
+--- a/src/frameworks/audio_toolbox.rs
++++ b/src/frameworks/audio_toolbox.rs
+@@ -41,6 +41,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
+         audio_file::FUNCTIONS,
+         audio_queue::FUNCTIONS,
+         audio_services::FUNCTIONS,
++        audio_services::FORMAT_FUNCTIONS,
+         audio_session::FUNCTIONS,
+         audio_unit::FUNCTIONS,
+         extended_audio_file::FUNCTIONS,
+diff --git a/src/frameworks/audio_toolbox/audio_services.rs b/src/frameworks/audio_toolbox/audio_services.rs
+index b8469b5..0cc0417 100644
+--- a/src/frameworks/audio_toolbox/audio_services.rs
++++ b/src/frameworks/audio_toolbox/audio_services.rs
+@@ -206,3 +206,44 @@ pub const FUNCTIONS: FunctionExports = &[
+     export_c_func!(AudioServicesPlaySystemSound(_)),
+     export_c_func!(AudioServicesDisposeSystemSoundID(_)),
+ ];
++
++// [WSiOS patch] `AudioFormat.h` stubs: report every property as unsupported
++// (`'pro?'`), which callers are expected to handle.
++const kAudioFormatUnsupportedPropertyError: OSStatus = fourcc(b"pro?") as _;
++
++fn AudioFormatGetPropertyInfo(
++    _env: &mut Environment,
++    property_id: u32,
++    _specifier_size: u32,
++    _specifier: crate::mem::ConstVoidPtr,
++    out_size: MutPtr<u32>,
++) -> OSStatus {
++    // 'aven' = Encoders, 'avdc' = Decoders: report an empty list.
++    if (property_id == fourcc(b"aven") || property_id == fourcc(b"avdc")) && !out_size.is_null() {
++        _env.mem.write(out_size, 0);
++        return 0;
++    }
++    log!("TODO: AudioFormatGetPropertyInfo({:#x}) unsupported", property_id);
++    kAudioFormatUnsupportedPropertyError
++}
++
++fn AudioFormatGetProperty(
++    _env: &mut Environment,
++    property_id: u32,
++    _specifier_size: u32,
++    _specifier: crate::mem::ConstVoidPtr,
++    io_size: MutPtr<u32>,
++    _out_data: MutVoidPtr,
++) -> OSStatus {
++    if (property_id == fourcc(b"aven") || property_id == fourcc(b"avdc")) && !io_size.is_null() {
++        _env.mem.write(io_size, 0);
++        return 0;
++    }
++    log!("TODO: AudioFormatGetProperty({:#x}) unsupported", property_id);
++    kAudioFormatUnsupportedPropertyError
++}
++
++pub const FORMAT_FUNCTIONS: FunctionExports = &[
++    export_c_func!(AudioFormatGetPropertyInfo(_, _, _, _)),
++    export_c_func!(AudioFormatGetProperty(_, _, _, _, _)),
++];
+diff --git a/src/frameworks/audio_toolbox/audio_session.rs b/src/frameworks/audio_toolbox/audio_session.rs
+index 2238e74..187c466 100644
+--- a/src/frameworks/audio_toolbox/audio_session.rs
++++ b/src/frameworks/audio_toolbox/audio_session.rs
+@@ -20,6 +20,9 @@ const kAudioSessionBadPropertySizeError: OSStatus = fourcc(b"!siz") as _;
+ 
+ /// Usually a FourCC.
+ type AudioSessionPropertyID = u32;
++// [WSiOS patch] No microphone is emulated.
++const kAudioSessionProperty_AudioInputAvailable: AudioSessionPropertyID = fourcc(b"aiav");
++const kAudioSessionProperty_AudioRoute: AudioSessionPropertyID = fourcc(b"rout");
+ const kAudioSessionProperty_OtherAudioIsPlaying: AudioSessionPropertyID = fourcc(b"othr");
+ const kAudioSessionProperty_AudioCategory: AudioSessionPropertyID = fourcc(b"acat");
+ const kAudioSessionProperty_CurrentHardwareSampleRate: AudioSessionPropertyID = fourcc(b"chsr");
+@@ -100,6 +103,15 @@ fn AudioSessionGetProperty(
+ 
+     let state = &env.framework_state.audio_toolbox.audio_session;
+     match in_ID {
++        kAudioSessionProperty_AudioRoute => {
++            // [WSiOS patch] Always report the built-in speaker.
++            let route = crate::frameworks::foundation::ns_string::get_static_str(env, "Speaker");
++            env.mem.write(out_data.cast(), route);
++        }
++        kAudioSessionProperty_AudioInputAvailable => {
++            let value: u32 = 0;
++            env.mem.write(out_data.cast(), value);
++        }
+         kAudioSessionProperty_OtherAudioIsPlaying => {
+             let value: u32 = 0;
+             env.mem.write(out_data.cast(), value);
+@@ -225,6 +237,8 @@ fn AudioSessionRemovePropertyListenerWithUserData(
+ fn get_audio_session_property_size(in_ID: AudioSessionPropertyID) -> GuestUSize {
+     match in_ID {
+         kAudioSessionProperty_OtherAudioIsPlaying => guest_size_of::<u32>(),
++        kAudioSessionProperty_AudioInputAvailable => guest_size_of::<u32>(),
++        kAudioSessionProperty_AudioRoute => guest_size_of::<u32>(), // CFStringRef
+         kAudioSessionProperty_AudioCategory => guest_size_of::<u32>(),
+         kAudioSessionProperty_CurrentHardwareSampleRate => guest_size_of::<f64>(),
+         kAudioSessionProperty_CurrentHardwareOutputNumberChannels => guest_size_of::<u32>(),
+-- 
+2.43.0
+
