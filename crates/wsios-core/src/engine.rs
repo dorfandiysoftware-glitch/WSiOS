@@ -111,7 +111,10 @@ pub fn needs_update(dir: &Path, remote: &Manifest) -> bool {
 }
 
 /// Start the engine as a separate process for one ipa.
-pub fn launch(dir: &Path, ipa: &Path) -> Result<Child, EngineError> {
+///
+/// Output is written to `<engine dir>/../logs/last-run.log`; when the process
+/// ends, its exit status is appended. Returns the log path.
+pub fn launch(dir: &Path, ipa: &Path) -> Result<PathBuf, EngineError> {
     let m = installed(dir).ok_or(EngineError::NotInstalled)?;
     let root = dir.join(&m.version);
     let exe = root.join(&m.exe);
@@ -121,7 +124,23 @@ pub fn launch(dir: &Path, ipa: &Path) -> Result<Child, EngineError> {
     // touchHLE looks for touchHLE_dylibs/ etc. relative to its working
     // directory, so run it from the folder that holds the executable.
     let cwd = exe.parent().unwrap_or(&root).to_path_buf();
-    Ok(Command::new(&exe).arg(ipa).current_dir(cwd).spawn()?)
+    let logs = dir.parent().unwrap_or(dir).join("logs");
+    std::fs::create_dir_all(&logs)?;
+    let log_path = logs.join("last-run.log");
+    let log = std::fs::File::create(&log_path)?;
+    let mut child = Command::new(&exe)
+        .arg(ipa)
+        .current_dir(cwd)
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?)
+        .spawn()?;
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let mut log = log;
+        let status = child.wait();
+        let _ = writeln!(log, "\n[WSiOS] engine exited: {status:?}");
+    });
+    Ok(log_path)
 }
 
 #[cfg(test)]

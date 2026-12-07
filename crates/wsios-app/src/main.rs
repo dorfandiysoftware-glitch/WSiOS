@@ -81,7 +81,7 @@ fn main() {
             let l = lib.lock().unwrap();
             let Some(e) = l.entries.iter().find(|e| e.bundle_id == id.as_str()) else { return };
             match engine::launch(&eng_dir, &lib_dir.join(&e.ipa_file)) {
-                Ok(_) => ui.set_message(format!("Started “{}”.", e.name).into()),
+                Ok(log) => ui.set_message(format!("Started “{}”. Log: {}", e.name, log.display()).into()),
                 Err(err) => ui.set_message(err.to_string().into()),
             }
         });
