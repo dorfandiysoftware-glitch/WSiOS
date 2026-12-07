@@ -118,7 +118,10 @@ pub fn launch(dir: &Path, ipa: &Path) -> Result<Child, EngineError> {
     if !exe.exists() {
         return Err(EngineError::NotInstalled);
     }
-    Ok(Command::new(exe).arg(ipa).current_dir(root).spawn()?)
+    // touchHLE looks for touchHLE_dylibs/ etc. relative to its working
+    // directory, so run it from the folder that holds the executable.
+    let cwd = exe.parent().unwrap_or(&root).to_path_buf();
+    Ok(Command::new(&exe).arg(ipa).current_dir(cwd).spawn()?)
 }
 
 #[cfg(test)]

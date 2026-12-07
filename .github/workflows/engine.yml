@@ -84,8 +84,8 @@ jobs:
         run: |
           mkdir -p dist/engine
           cp touchHLE/target/release/touchHLE.exe dist/engine/
-          cp -r touchHLE/touchHLE_dylibs touchHLE/touchHLE_fonts touchHLE/touchHLE_default_options.txt touchHLE/touchHLE_options_help.txt dist/engine/ 2>/dev/null || true
-          cp touchHLE/LICENCE* touchHLE/COPYING* dist/engine/ 2>/dev/null || true
+          cp -r touchHLE/touchHLE_dylibs touchHLE/touchHLE_fonts touchHLE/touchHLE_default_options.txt touchHLE/OPTIONS_HELP.txt dist/engine/
+          cp touchHLE/LICENSE dist/engine/
           cd dist && 7z a ../engine-windows-x64.zip engine/* && cd ..
           sha=$(sha256sum engine-windows-x64.zip | cut -d' ' -f1)
           tag="engine-${GITHUB_RUN_NUMBER}"
