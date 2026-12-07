@@ -1,0 +1,63 @@
+From cd113e748c6bbccb1f87c0cb18877bd41e82f608 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 22:36:18 +0200
+Subject: [PATCH] Inert UIActionSheet: auto-dismiss via delegate so the app
+ does not wait forever
+
+---
+ src/frameworks/uikit/ui_view/ui_alert_view.rs | 24 +++++++++++++++++--
+ 1 file changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/src/frameworks/uikit/ui_view/ui_alert_view.rs b/src/frameworks/uikit/ui_view/ui_alert_view.rs
+index 5f488b0..8e82727 100644
+--- a/src/frameworks/uikit/ui_view/ui_alert_view.rs
++++ b/src/frameworks/uikit/ui_view/ui_alert_view.rs
+@@ -6,8 +6,13 @@
+ //! `UIAlertView`.
+ 
+ use crate::frameworks::foundation::ns_string;
+-use crate::objc::{id, msg_super, nil, objc_classes, ClassExports};
++use crate::objc::{id, msg, msg_super, nil, objc_classes, ClassExports};
+ use std::borrow::Cow;
++use std::collections::HashMap;
++use std::sync::Mutex;
++
++/// [WSiOS patch] Delegates of action sheets, keyed by sheet pointer.
++static SHEET_DELEGATES: Mutex<Option<HashMap<u32, id>>> = Mutex::new(None);
+ 
+ pub const CLASSES: ClassExports = objc_classes! {
+ 
+@@ -50,6 +55,7 @@ destructiveButtonTitle:(id)destructive
+   otherButtonTitles:(id)other {
+     log!("TODO: [(UIActionSheet*){:?} initWithTitle:{:?} delegate:{:?} ...] (action sheets are not shown)", this, title, delegate);
+     let _ = (cancel, destructive, other);
++    SHEET_DELEGATES.lock().unwrap().get_or_insert_with(HashMap::new).insert(this.to_bits(), delegate);
+     msg_super![env; this init]
+ }
+ 
+@@ -64,7 +70,21 @@ destructiveButtonTitle:(id)destructive
+ - (i32)destructiveButtonIndex { -1 }
+ - (())setDestructiveButtonIndex:(i32)_i {}
+ - (())showInView:(id)_view {
+-    log!("TODO: [(UIActionSheet*){:?} showInView:] ignored", this);
++    log!("TODO: [(UIActionSheet*){:?} showInView:] not shown; auto-dismissing shortly", this);
++    let sel = env.objc.lookup_selector("wsiosAutoCancel").unwrap();
++    () = msg![env; this performSelector:sel withObject:nil afterDelay:0.3f64];
++}
++// Nobody can pick from a sheet that is not drawn, so behave as if the user
++// dismissed it (out-of-range index = the app's "cancel/default" path).
++- (())wsiosAutoCancel {
++    let delegate = SHEET_DELEGATES.lock().unwrap().as_ref().and_then(|m| m.get(&this.to_bits()).copied()).unwrap_or(nil);
++    if delegate == nil { return; }
++    let sel = env.objc.lookup_selector("actionSheet:clickedButtonAtIndex:").unwrap();
++    let responds: bool = msg![env; delegate respondsToSelector:sel];
++    if responds {
++        log!("UIActionSheet {:?}: auto-cancel via delegate {:?}", this, delegate);
++        () = msg![env; delegate actionSheet:this clickedButtonAtIndex:(-1i32)];
++    }
+ }
+ - (())showFromToolbar:(id)_bar {}
+ - (())showFromTabBar:(id)_bar {}
+-- 
+2.43.0
+
