@@ -1,0 +1,278 @@
+From 0ac6d896a178ad38df0f4dc3484fd0bd34a2994f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 09:09:30 +0200
+Subject: [PATCH 6/6] foundation: NSAllocateObject, +NSThread mainThread,
+ +cancelPreviousPerformRequestsWithTarget:, percent-escape strings,
+ NSKeyedArchiver initForWritingWithMutableData:/encodeBool etc.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YJA6PigUCoctQqQv7pn6SK
+---
+ src/frameworks/foundation.rs                  | 21 +++++++-
+ .../foundation/ns_keyed_archiver.rs           | 48 ++++++++++++++++++-
+ src/frameworks/foundation/ns_object.rs        |  7 ++-
+ src/frameworks/foundation/ns_run_loop.rs      | 22 +++++++++
+ src/frameworks/foundation/ns_string.rs        | 20 +++++---
+ src/frameworks/foundation/ns_thread.rs        | 27 ++++++++++-
+ 6 files changed, 133 insertions(+), 12 deletions(-)
+
+diff --git a/src/frameworks/foundation.rs b/src/frameworks/foundation.rs
+index 441c507..64bc84b 100644
+--- a/src/frameworks/foundation.rs
++++ b/src/frameworks/foundation.rs
+@@ -204,4 +204,23 @@ fn hash_helper<T: std::hash::Hash>(hashable: &T) -> NSUInteger {
+     (hash_u64 as u32) ^ ((hash_u64 >> 32) as u32)
+ }
+ 
+-const FUNCTIONS: FunctionExports = &[export_c_func!(NSStringFromRange(_))];
++/// [WSiOS patch] `NSAllocateObject()`. Extra bytes are not supported (apps
++/// that ask for them are rare); allocates a plain NSObject-style instance.
++fn NSAllocateObject(
++    env: &mut Environment,
++    class: crate::objc::Class,
++    extra_bytes: NSUInteger,
++    _zone: crate::mem::MutVoidPtr,
++) -> id {
++    if extra_bytes != 0 {
++        log!("TODO: NSAllocateObject with {} extra bytes, ignoring them", extra_bytes);
++    }
++    // Must not go through `+alloc`: apps call this from their own
++    // `+allocWithZone:` override, which would recurse forever.
++    env.objc.alloc_object(class, Box::new(crate::objc::TrivialHostObject), &mut env.mem)
++}
++
++const FUNCTIONS: FunctionExports = &[
++    export_c_func!(NSStringFromRange(_)),
++    export_c_func!(NSAllocateObject(_, _, _)),
++];
+diff --git a/src/frameworks/foundation/ns_keyed_archiver.rs b/src/frameworks/foundation/ns_keyed_archiver.rs
+index ec2e454..6989813 100644
+--- a/src/frameworks/foundation/ns_keyed_archiver.rs
++++ b/src/frameworks/foundation/ns_keyed_archiver.rs
+@@ -28,6 +28,8 @@ use crate::Environment;
+ struct NSKeyedArchiverHostObject {
+     plist: Dictionary,
+     encoded_data: id, // NSData *
++    /// [WSiOS patch] `NSMutableData` given to `initForWritingWithMutableData:`
++    output_data: id,
+     current_key: Option<Uid>,
+     /// map of id => Uid
+     already_archived: HashMap<id, Uid>,
+@@ -54,6 +56,7 @@ pub const CLASSES: ClassExports = objc_classes! {
+     env.objc.alloc_object(this, Box::new(NSKeyedArchiverHostObject {
+         plist,
+         encoded_data: nil,
++        output_data: nil,
+         current_key: None,
+         already_archived
+     }), &mut env.mem)
+@@ -100,6 +103,44 @@ pub const CLASSES: ClassExports = objc_classes! {
+     scope.insert(key, Value::Data(data));
+ }
+ 
++- (id)initForWritingWithMutableData:(id)data { // NSMutableData *
++    // [WSiOS patch]
++    retain(env, data);
++    env.objc.borrow_mut::<NSKeyedArchiverHostObject>(this).output_data = data;
++    this
++}
++
++- (())encodeBool:(bool)val forKey:(id)key {
++    let key = normalize_key(env, key);
++    let scope = get_value_to_encode_for_current_key(env, this);
++    assert!(!scope.contains_key(&key));
++    scope.insert(key, Value::Boolean(val));
++}
++- (())encodeInt32:(i32)val forKey:(id)key {
++    let key = normalize_key(env, key);
++    let scope = get_value_to_encode_for_current_key(env, this);
++    assert!(!scope.contains_key(&key));
++    scope.insert(key, Value::Integer(val.into()));
++}
++- (())encodeInteger:(i32)val forKey:(id)key {
++    let key = normalize_key(env, key);
++    let scope = get_value_to_encode_for_current_key(env, this);
++    assert!(!scope.contains_key(&key));
++    scope.insert(key, Value::Integer(val.into()));
++}
++- (())encodeFloat:(f32)val forKey:(id)key {
++    let key = normalize_key(env, key);
++    let scope = get_value_to_encode_for_current_key(env, this);
++    assert!(!scope.contains_key(&key));
++    scope.insert(key, Value::Real(val.into()));
++}
++- (())encodeDouble:(f64)val forKey:(id)key {
++    let key = normalize_key(env, key);
++    let scope = get_value_to_encode_for_current_key(env, this);
++    assert!(!scope.contains_key(&key));
++    scope.insert(key, Value::Real(val));
++}
++
+ - (())finishEncoding {
+     let plist = &env.objc.borrow::<NSKeyedArchiverHostObject>(this).plist;
+     let mut buffer = Vec::new();
+@@ -111,6 +152,10 @@ pub const CLASSES: ClassExports = objc_classes! {
+     let encoded_data: id = msg_class![env; NSData dataWithBytesNoCopy:guest_buffer length:len];
+     env.objc.borrow_mut::<NSKeyedArchiverHostObject>(this).encoded_data = encoded_data;
+     retain(env, encoded_data);
++    let output = env.objc.borrow::<NSKeyedArchiverHostObject>(this).output_data;
++    if output != nil {
++        () = msg![env; output appendData:encoded_data];
++    }
+ }
+ 
+ - (id)encodedData {
+@@ -121,8 +166,9 @@ pub const CLASSES: ClassExports = objc_classes! {
+ }
+ 
+ - (())dealloc {
+-    let NSKeyedArchiverHostObject { encoded_data, .. } = *env.objc.borrow::<NSKeyedArchiverHostObject>(this);
++    let NSKeyedArchiverHostObject { encoded_data, output_data, .. } = *env.objc.borrow::<NSKeyedArchiverHostObject>(this);
+     release(env, encoded_data);
++    release(env, output_data);
+     env.objc.dealloc_object(this, &mut env.mem);
+ }
+ 
+diff --git a/src/frameworks/foundation/ns_object.rs b/src/frameworks/foundation/ns_object.rs
+index 6f21f75..fcc284c 100644
+--- a/src/frameworks/foundation/ns_object.rs
++++ b/src/frameworks/foundation/ns_object.rs
+@@ -17,7 +17,7 @@
+ use crate::mem::ConstPtr;
+ use super::ns_string::{from_rust_string, to_rust_string};
+ use super::{NSTimeInterval, NSUInteger};
+-use crate::frameworks::foundation::ns_run_loop::{add_perform_request, cancel_perform_requests};
++use crate::frameworks::foundation::ns_run_loop::{add_perform_request, cancel_all_perform_requests_for_target, cancel_perform_requests};
+ use crate::frameworks::foundation::ns_thread::detach_new_thread_inner;
+ use crate::libc::semaphore::{host_destroy_semaphore, sem_wait};
+ use crate::mem::MutVoidPtr;
+@@ -72,6 +72,11 @@ pub const CLASSES: ClassExports = objc_classes! {
+     cancel_perform_requests(env, run_loop, target, selector, arg);
+ }
+ 
+++ (())cancelPreviousPerformRequestsWithTarget:(id)target {
++    let run_loop: id = msg_class![env; NSRunLoop currentRunLoop];
++    cancel_all_perform_requests_for_target(env, run_loop, target);
++}
++
+ + (bool)accessInstanceVariablesDirectly {
+     true
+ }
+diff --git a/src/frameworks/foundation/ns_run_loop.rs b/src/frameworks/foundation/ns_run_loop.rs
+index f473e09..857d937 100644
+--- a/src/frameworks/foundation/ns_run_loop.rs
++++ b/src/frameworks/foundation/ns_run_loop.rs
+@@ -294,6 +294,28 @@ pub(super) fn cancel_perform_requests(
+         .selector_objects = new_selector_objects;
+ }
+ 
++/// [WSiOS patch] `+cancelPreviousPerformRequestsWithTarget:`: cancels every
++/// pending request for `target`, whatever the selector or argument.
++pub(super) fn cancel_all_perform_requests_for_target(env: &mut Environment, run_loop: id, target: id) {
++    let host_object = env.objc.borrow_mut::<NSRunLoopHostObject>(run_loop);
++    let selector_objects = std::mem::take(&mut host_object.selector_objects);
++    let mut keep = VecDeque::new();
++    for obj in selector_objects {
++        if obj.target != target {
++            keep.push_back(obj);
++            continue;
++        }
++        release(env, obj.target);
++        release(env, obj.argument);
++        if !obj.semaphore.is_null() {
++            sem_post(env, obj.semaphore);
++        }
++    }
++    env.objc
++        .borrow_mut::<NSRunLoopHostObject>(run_loop)
++        .selector_objects = keep;
++}
++
+ /// Run the run loop for just a single iteration. This is a special mode just
+ /// for the app picker, since we don't have `runMode:beforeDate:` yet.
+ /// (TODO: implement those to replace this.)
+diff --git a/src/frameworks/foundation/ns_string.rs b/src/frameworks/foundation/ns_string.rs
+index 2971bc7..7fff1ed 100644
+--- a/src/frameworks/foundation/ns_string.rs
++++ b/src/frameworks/foundation/ns_string.rs
+@@ -1062,14 +1062,20 @@ pub const CLASSES: ClassExports = objc_classes! {
+ 
+ - (id)stringByAddingPercentEscapesUsingEncoding:(NSStringEncoding)encoding {
+     assert!(encoding == NSASCIIStringEncoding || encoding == NSUTF8StringEncoding); // TODO: other encodings
+-    // TODO: implement escaping as per RFC 2396
++    // [WSiOS patch] Escape every byte that is neither unreserved nor reserved
++    // (so spaces, quotes, '[' ']', non-ASCII, ...). '%' is left alone, as on iOS.
+     let str = to_rust_string(env, this);
+-    // FIXME: figure out why '[' and ']' are escaped on iOS simulator
+-    assert!(str.as_bytes().iter().all(|byte| {
+-        (byte.is_ascii_alphanumeric() || b"-_.~".contains(byte)) // unreserved
+-        || b"!*'();:@&=+$,/?%#".contains(byte) // reserved
+-    }));
+-    let new: id = msg![env; this copy];
++    let mut out = String::with_capacity(str.len());
++    for &byte in str.as_bytes() {
++        let legal = (byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte))
++            || b"!*'();:@&=+$,/?%#".contains(&byte);
++        if legal {
++            out.push(byte as char);
++        } else {
++            out.push_str(&format!("%{:02X}", byte));
++        }
++    }
++    let new = from_rust_string(env, out);
+     autorelease(env, new)
+ }
+ 
+diff --git a/src/frameworks/foundation/ns_thread.rs b/src/frameworks/foundation/ns_thread.rs
+index dddd8cc..9541279 100644
+--- a/src/frameworks/foundation/ns_thread.rs
++++ b/src/frameworks/foundation/ns_thread.rs
+@@ -27,6 +27,8 @@ use std::time::Duration;
+ pub struct State {
+     is_multi_threaded: bool,
+     ns_threads: HashMap<pthread_t, id>,
++    /// [WSiOS patch] cached main-thread NSThread
++    main_thread: id,
+ }
+ impl State {
+     fn get(env: &mut Environment) -> &mut Self {
+@@ -91,13 +93,34 @@ pub const CLASSES: ClassExports = objc_classes! {
+     #[allow(clippy::map_entry)]
+     if !State::get(env).ns_threads.contains_key(&pthread) {
+         // We lazily instantiate NSThreads for POSIX threads
+-        let ns_thread: id = msg_class![env; NSThread alloc];
+-        let ns_thread: id = msg![env; ns_thread init];
++        let cached_main = State::get(env).main_thread;
++        let ns_thread: id = if env.current_thread == 0 && cached_main != nil {
++            cached_main
++        } else {
++            let t: id = msg_class![env; NSThread alloc];
++            msg![env; t init]
++        };
++        if env.current_thread == 0 {
++            State::get(env).main_thread = ns_thread;
++        }
+         State::get(env).ns_threads.insert(pthread, ns_thread);
+     }
+     *State::get(env).ns_threads.get(&pthread).unwrap()
+ }
+ 
+++ (id)mainThread {
++    // [WSiOS patch]
++    if env.current_thread == 0 {
++        return msg![env; this currentThread];
++    }
++    if State::get(env).main_thread == nil {
++        let t: id = msg_class![env; NSThread alloc];
++        let t: id = msg![env; t init];
++        State::get(env).main_thread = t;
++    }
++    State::get(env).main_thread
++}
++
+ + (id)callStackReturnAddresses {
+     log!("WARNING: [NSThread callStackReturnAddresses] is called, returning an empty array!");
+     msg_class![env; NSArray new]
+-- 
+2.43.0
+

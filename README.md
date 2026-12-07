@@ -18,8 +18,9 @@ freopen · printf `%z %t %j %L` · CC_SHA1 · sysctl · NSError** · NSBundle ·
 CFURL percent-escapes · AudioFormat/AudioSession · інертний iAd · реальний `conformsToProtocol:` ·
 UIWebView-заглушки та ін.
 
-Поточний результат: Talking John доходить до головного циклу, далі падає в рекламному коді
-(`NSNumber does not respond to providerId`) — ще не розібрано.
+Поточний результат: **Talking John запускається і працює** (перевірено скріншотом у headless Linux, ~45 с).
+Відомий збій: інколи (≈1 запуск із 3) падає в рекламному коді (`NSNumber does not respond to providerId`) —
+схоже на звернення до вже звільненого об'єкта; причину ще не знайдено.
 
 ### Відомі обмеження
 - **Talking Tom Cat** зашифрований FairPlay (cryptid=1). touchHLE такі файли не запускає і ми не
