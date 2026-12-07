@@ -1,0 +1,124 @@
+import { Button, ScrollView } from "std-widgets.slint";
+
+export struct AppItem {
+    name: string,
+    version: string,
+    icon: image,
+    has-icon: bool,
+    bundle-id: string,
+}
+
+export component MainWindow inherits Window {
+    title: "WSiOS — Windows Subsystem for 32-bit iOS";
+    min-width: 640px;
+    min-height: 420px;
+    background: #14161a;
+
+    in property <[AppItem]> apps;
+    in property <string> engine-status;
+    in property <bool> engine-ready;
+    in property <bool> busy;
+    in property <string> message;
+
+    callback import-ipa();
+    callback launch(string);
+    callback remove(string);
+    callback install-engine();
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "WSiOS";
+                font-size: 26px;
+                font-weight: 700;
+                color: white;
+                vertical-alignment: center;
+            }
+            Rectangle { }
+            Text {
+                text: root.engine-status;
+                color: root.engine-ready ? #7ddc8a : #e0b34a;
+                vertical-alignment: center;
+            }
+            Button {
+                text: root.engine-ready ? "Update engine" : "Install engine";
+                enabled: !root.busy;
+                clicked => { root.install-engine(); }
+            }
+            Button {
+                text: "Add .ipa";
+                primary: true;
+                clicked => { root.import-ipa(); }
+            }
+        }
+
+        if root.message != "": Rectangle {
+            background: #2a2f38;
+            border-radius: 8px;
+            height: msg.preferred-height + 16px;
+            msg := Text {
+                x: 12px;
+                width: parent.width - 24px;
+                text: root.message;
+                color: #ddd;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.apps.length == 0: Text {
+            text: "No apps yet. Add a decrypted 32-bit .ipa.";
+            color: #8a919c;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        ScrollView {
+            VerticalLayout {
+                spacing: 8px;
+                for app in root.apps: Rectangle {
+                    background: #1d2128;
+                    border-radius: 10px;
+                    height: 72px;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 12px;
+                        Rectangle {
+                            width: 52px;
+                            height: 52px;
+                            border-radius: 12px;
+                            background: #2c313a;
+                            clip: true;
+                            if app.has-icon: Image {
+                                source: app.icon;
+                                width: parent.width;
+                                height: parent.height;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: app.name; color: white; font-size: 16px; }
+                            Text { text: app.version; color: #8a919c; font-size: 12px; }
+                        }
+                        Button {
+                            text: "Play";
+                            width: 90px;
+                            primary: true;
+                            enabled: root.engine-ready && !root.busy;
+                            clicked => { root.launch(app.bundle-id); }
+                        }
+                        Button {
+                            text: "Remove";
+                            width: 90px;
+                            clicked => { root.remove(app.bundle-id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

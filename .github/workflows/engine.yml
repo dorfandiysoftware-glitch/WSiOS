@@ -1,0 +1,86 @@
+name: engine
+# Builds touchHLE + our patch series. Publishes engine-manifest.json and the
+# engine zip as a release when run on a tag `engine-*` or manually.
+on:
+  push:
+    tags: ["engine-*"]
+  workflow_dispatch:
+  pull_request:
+    paths: ["engine/**", ".github/workflows/engine.yml"]
+
+env:
+  TOUCHHLE_REPO: https://github.com/touchHLE/touchHLE.git
+  TOUCHHLE_BASE: ca1de89
+
+jobs:
+  patches-apply-and-build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System deps
+        run: sudo apt-get update && sudo apt-get install -y cmake libboost-dev libsndio-dev libsdl2-dev
+      - name: Fetch touchHLE at the pinned commit
+        run: |
+          git clone "$TOUCHHLE_REPO" touchHLE
+          cd touchHLE
+          git checkout "$TOUCHHLE_BASE"
+          git submodule update --init --recursive
+      - name: Apply patches
+        run: |
+          cd touchHLE
+          git -c user.name=ci -c user.email=ci@example.com am ../engine/patches/*.patch
+      - name: Build
+        run: cd touchHLE && cargo build --release
+
+  # Best-effort: the Windows build of touchHLE needs MSVC + CMake + Boost and
+  # has not been verified by us yet.
+  build-windows:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch touchHLE at the pinned commit
+        shell: bash
+        run: |
+          git clone "$TOUCHHLE_REPO" touchHLE
+          cd touchHLE
+          git checkout "$TOUCHHLE_BASE"
+          git submodule update --init --recursive
+      - name: Apply patches
+        shell: bash
+        run: |
+          cd touchHLE
+          git -c user.name=ci -c user.email=ci@example.com am ../engine/patches/*.patch
+      - name: Boost
+        run: vcpkg install boost-container:x64-windows-static boost-icl:x64-windows-static
+      - name: Build
+        shell: bash
+        run: cd touchHLE && cargo build --release
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist/engine
+          cp touchHLE/target/release/touchHLE.exe dist/engine/
+          cp -r touchHLE/touchHLE_dylibs touchHLE/touchHLE_fonts touchHLE/touchHLE_default_options.txt touchHLE/touchHLE_options_help.txt dist/engine/ 2>/dev/null || true
+          cp touchHLE/LICENCE* touchHLE/COPYING* dist/engine/ 2>/dev/null || true
+          cd dist && 7z a ../engine-windows-x64.zip engine/* && cd ..
+          sha=$(sha256sum engine-windows-x64.zip | cut -d' ' -f1)
+          ver="${GITHUB_REF_NAME:-dev}-${GITHUB_SHA::7}"
+          cat > engine-manifest.json <<EOF
+          {"version":"$ver","url":"https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/engine-windows-x64.zip","sha256":"$sha","exe":"engine/touchHLE.exe"}
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-windows
+          path: |
+            engine-windows-x64.zip
+            engine-manifest.json
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/engine-')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            engine-windows-x64.zip
+            engine-manifest.json

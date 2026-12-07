@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/wsios-core", "crates/wsios-app"]
+
+[workspace.package]
+edition = "2021"
+license = "MPL-2.0"
