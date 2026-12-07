@@ -63,9 +63,10 @@ jobs:
       - name: Boost (headers, as touchHLE expects in vendor/boost)
         shell: bash
         run: |
-          curl -L -o boost.tar.xz https://github.com/boostorg/boost/releases/download/boost-1.83.0/boost-1.83.0.tar.xz
+          # the classic distribution has boost/version.hpp at the top level
+          curl -L -o boost.tar.gz https://archives.boost.io/release/1.83.0/source/boost_1_83_0.tar.gz
           mkdir -p touchHLE/vendor/boost
-          tar -xf boost.tar.xz -C touchHLE/vendor/boost --strip-components=1
+          tar -xzf boost.tar.gz -C touchHLE/vendor/boost --strip-components=1
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Build
         shell: bash
