@@ -106,7 +106,6 @@ jobs:
         with:
           tag_name: engine-${{ github.run_number }}
           name: Engine build ${{ github.run_number }}
-          prerelease: true
           files: |
             engine-windows-x64.zip
             engine-manifest.json
