@@ -60,8 +60,12 @@ jobs:
         run: |
           cd touchHLE
           git -c user.name=ci -c user.email=ci@example.com am ../engine/patches/*.patch
-      - name: Boost
-        run: vcpkg install boost-container:x64-windows-static boost-icl:x64-windows-static
+      - name: Boost (headers, as touchHLE expects in vendor/boost)
+        shell: bash
+        run: |
+          curl -L -o boost.tar.xz https://github.com/boostorg/boost/releases/download/boost-1.83.0/boost-1.83.0.tar.xz
+          mkdir -p touchHLE/vendor/boost
+          tar -xf boost.tar.xz -C touchHLE/vendor/boost --strip-components=1
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Build
         shell: bash
