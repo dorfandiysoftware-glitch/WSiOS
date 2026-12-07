@@ -11,6 +11,8 @@ on:
 env:
   TOUCHHLE_REPO: https://github.com/touchHLE/touchHLE.git
   TOUCHHLE_BASE: ca1de89
+  # touchHLE's bundled SDL2/dynarmic CMake files predate CMake 4
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
 jobs:
   patches-apply-and-build-linux:
