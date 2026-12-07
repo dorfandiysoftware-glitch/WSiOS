@@ -36,6 +36,8 @@ jobs:
         env:
           # bundled openal-soft misses <cstdint> under newer GCC
           CXXFLAGS: -include cstdint
+          # bundled SDL2 predates C23 (`false` as an enum constant)
+          CFLAGS: -std=gnu11
         run: cd touchHLE && cargo build --release
 
   # Best-effort: the Windows build of touchHLE needs MSVC + CMake + Boost and
@@ -65,7 +67,10 @@ jobs:
         shell: bash
         env:
           CMAKE_GENERATOR: Ninja
-        run: cd touchHLE && cargo build --release
+        run: |
+          # Git-bash's /usr/bin/link would shadow MSVC link.exe
+          rm -f /usr/bin/link
+          cd touchHLE && cargo build --release
       - name: Package
         shell: bash
         run: |
