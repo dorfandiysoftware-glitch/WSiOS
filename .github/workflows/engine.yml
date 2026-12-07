@@ -33,6 +33,9 @@ jobs:
           cd touchHLE
           git -c user.name=ci -c user.email=ci@example.com am ../engine/patches/*.patch
       - name: Build
+        env:
+          # bundled openal-soft misses <cstdint> under newer GCC
+          CXXFLAGS: -include cstdint
         run: cd touchHLE && cargo build --release
 
   # Best-effort: the Windows build of touchHLE needs MSVC + CMake + Boost and
@@ -57,8 +60,11 @@ jobs:
           git -c user.name=ci -c user.email=ci@example.com am ../engine/patches/*.patch
       - name: Boost
         run: vcpkg install boost-container:x64-windows-static boost-icl:x64-windows-static
+      - uses: ilammy/msvc-dev-cmd@v1
       - name: Build
         shell: bash
+        env:
+          CMAKE_GENERATOR: Ninja
         run: cd touchHLE && cargo build --release
       - name: Package
         shell: bash
