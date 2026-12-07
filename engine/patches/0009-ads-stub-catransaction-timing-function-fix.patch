@@ -1,0 +1,52 @@
+From be98af71a72dfab2f2ce37abb58ee05e52eafe03 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 23:02:21 +0200
+Subject: [PATCH 2/2] Stub Outfit7 AdViewController/AdProvider; CATransaction
+ owns its timing function (fixes use-after-free)
+
+---
+ src/frameworks/core_animation/ca_transaction.rs | 4 ++++
+ src/objc/classes.rs                             | 5 ++++-
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/src/frameworks/core_animation/ca_transaction.rs b/src/frameworks/core_animation/ca_transaction.rs
+index cc83d15..53e7069 100644
+--- a/src/frameworks/core_animation/ca_transaction.rs
++++ b/src/frameworks/core_animation/ca_transaction.rs
+@@ -99,6 +99,9 @@ impl Transaction {
+         let animation_timing_function_name = get_static_str(env, kCAMediaTimingFunctionDefault);
+         let animation_timing_function =
+             msg_class![env; CAMediaTimingFunction functionWithName:animation_timing_function_name];
++        // [WSiOS patch] +functionWithName: is autoreleased; the transaction
++        // must own its reference or it dangles by commit time.
++        retain(env, animation_timing_function);
+         Self {
+             disable_actions: false,
+             animation_duration: 0.25,
+@@ -133,6 +136,7 @@ impl Transaction {
+             // (a few small NSNumbers per animation) for now.
+             let _ = value;
+         }
++        release(env, self.animation_timing_function);
+     }
+ }
+ 
+diff --git a/src/objc/classes.rs b/src/objc/classes.rs
+index 5d07a9b..602044b 100644
+--- a/src/objc/classes.rs
++++ b/src/objc/classes.rs
+@@ -477,7 +477,10 @@ fn substitute_classes(
+         || name.starts_with("Flurry")
+         || name.starts_with("Mobclix")
+         || name.starts_with("OpenFeint")
+-        || name.starts_with("Tapjoy"))
++        || name.starts_with("Tapjoy")
++        // [WSiOS patch] Outfit7's own ad wrapper (use-after-free crash).
++        || name == "AdViewController"
++        || name == "AdProvider")
+     {
+         return None;
+     }
+-- 
+2.43.0
+
