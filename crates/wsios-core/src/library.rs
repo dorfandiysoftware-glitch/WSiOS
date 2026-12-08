@@ -29,6 +29,8 @@ pub enum LibraryError {
     Json(#[from] serde_json::Error),
     #[error("this app is encrypted (FairPlay). WSiOS cannot run encrypted apps; use a decrypted ipa from your own purchase")]
     Encrypted,
+    #[error("this ipa looks damaged: its headers do not match its code (typically a broken re-pack, e.g. a mislabelled armv6/armv7 binary). Find another dump of the app")]
+    Damaged,
     #[error("this app has no 32-bit code; WSiOS runs 32-bit apps only")]
     SixtyFourBitOnly,
 }
@@ -63,6 +65,7 @@ impl Library {
         match info.compat {
             Compat::Encrypted => return Err(LibraryError::Encrypted),
             Compat::SixtyFourBitOnly => return Err(LibraryError::SixtyFourBitOnly),
+            Compat::Damaged => return Err(LibraryError::Damaged),
             _ => {}
         }
         std::fs::create_dir_all(dir)?;

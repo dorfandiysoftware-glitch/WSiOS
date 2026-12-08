@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 
 /// Default location of the manifest published by the WSiOS release workflow.
 pub const DEFAULT_MANIFEST_URL: &str =

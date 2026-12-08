@@ -23,6 +23,8 @@ pub enum Compat {
     Encrypted,
     /// Only 64-bit slices; the engine supports 32-bit apps only.
     SixtyFourBitOnly,
+    /// Headers and code disagree (broken re-pack); the engine cannot load it.
+    Damaged,
     /// Couldn't read the executable.
     Unknown,
 }
@@ -99,6 +101,8 @@ pub fn read<R: Read + Seek>(reader: R) -> Result<IpaInfo, IpaError> {
     }
     let compat = if slices.is_empty() {
         Compat::Unknown
+    } else if slices.iter().filter(|x| x.arch != "arm64").all(|x| x.damaged) {
+        Compat::Damaged
     } else if slices.iter().all(|x| x.arch == "arm64") {
         Compat::SixtyFourBitOnly
     } else if slices.iter().filter(|x| x.arch != "arm64").all(|x| x.encrypted) {
