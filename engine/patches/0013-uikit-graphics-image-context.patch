@@ -1,0 +1,81 @@
+From 3cb7dbdd845c948d55b9d4c7db3ec2e9b29d8996 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 10:20:15 +0200
+Subject: [PATCH] UIGraphics:
+ BeginImageContext/EndImageContext/GetImageFromCurrentImageContext
+
+---
+ src/frameworks/uikit/ui_graphics.rs | 47 +++++++++++++++++++++++++++--
+ 1 file changed, 45 insertions(+), 2 deletions(-)
+
+diff --git a/src/frameworks/uikit/ui_graphics.rs b/src/frameworks/uikit/ui_graphics.rs
+index e212463..852f46d 100644
+--- a/src/frameworks/uikit/ui_graphics.rs
++++ b/src/frameworks/uikit/ui_graphics.rs
+@@ -6,10 +6,19 @@
+ //! `UIGraphics.h`
+ 
+ use crate::dyld::{export_c_func, FunctionExports};
++use crate::frameworks::core_graphics::cg_bitmap_context::{
++    CGBitmapContextCreate, CGBitmapContextCreateImage,
++};
++use crate::frameworks::core_graphics::cg_color_space::{
++    CGColorSpaceCreateDeviceRGB, CGColorSpaceRelease,
++};
+ use crate::frameworks::core_graphics::cg_context::{
+-    CGContextRef, CGContextRelease, CGContextRetain,
++    CGContextRef, CGContextRelease, CGContextRetain, CGContextScaleCTM, CGContextTranslateCTM,
+ };
+-use crate::objc::nil;
++use crate::frameworks::core_graphics::cg_geometry::CGSize;
++use crate::frameworks::core_graphics::cg_image::CGImageRelease;
++use crate::mem::GuestUSize;
++use crate::objc::{id, msg_class, nil};
+ use crate::Environment;
+ 
+ #[derive(Default)]
+@@ -39,7 +48,41 @@ pub fn UIGraphicsGetCurrentContext(env: &mut Environment) -> CGContextRef {
+         .unwrap_or(nil)
+ }
+ 
++// [WSiOS patch] Image contexts (pre-iOS 4 API, scale 1.0, premultiplied RGBA).
++pub fn UIGraphicsBeginImageContext(env: &mut Environment, size: CGSize) {
++    let width = size.width.ceil().max(1.0) as GuestUSize;
++    let height = size.height.ceil().max(1.0) as GuestUSize;
++    let cs = CGColorSpaceCreateDeviceRGB(env);
++    // kCGImageAlphaPremultipliedLast
++    let context = CGBitmapContextCreate(env, nil.cast(), width, height, 8, width * 4, cs, 1);
++    CGColorSpaceRelease(env, cs);
++    // UIKit contexts have a top-left origin.
++    CGContextTranslateCTM(env, context, 0.0, height as f32);
++    CGContextScaleCTM(env, context, 1.0, -1.0);
++    env.framework_state
++        .uikit
++        .ui_graphics
++        .context_stack
++        .push(context);
++}
++pub fn UIGraphicsEndImageContext(env: &mut Environment) {
++    UIGraphicsPopContext(env);
++}
++pub fn UIGraphicsGetImageFromCurrentImageContext(env: &mut Environment) -> id {
++    let context = UIGraphicsGetCurrentContext(env);
++    if context == nil {
++        return nil;
++    }
++    let cg_image = CGBitmapContextCreateImage(env, context);
++    let image: id = msg_class![env; UIImage imageWithCGImage:cg_image];
++    CGImageRelease(env, cg_image);
++    image
++}
++
+ pub const FUNCTIONS: FunctionExports = &[
++    export_c_func!(UIGraphicsBeginImageContext(_)),
++    export_c_func!(UIGraphicsEndImageContext()),
++    export_c_func!(UIGraphicsGetImageFromCurrentImageContext()),
+     export_c_func!(UIGraphicsPushContext(_)),
+     export_c_func!(UIGraphicsPopContext()),
+     export_c_func!(UIGraphicsGetCurrentContext()),
+-- 
+2.43.0
+
