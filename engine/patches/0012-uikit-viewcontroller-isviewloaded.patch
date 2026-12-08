@@ -1,0 +1,28 @@
+From 3e672582cdd35e45df7f53a73f18b486e283f6d9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 10:05:56 +0200
+Subject: [PATCH] UIViewController: isViewLoaded
+
+---
+ src/frameworks/uikit/ui_view_controller.rs | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/frameworks/uikit/ui_view_controller.rs b/src/frameworks/uikit/ui_view_controller.rs
+index d0a73bc..213dd31 100644
+--- a/src/frameworks/uikit/ui_view_controller.rs
++++ b/src/frameworks/uikit/ui_view_controller.rs
+@@ -158,6 +158,11 @@ pub const CLASSES: ClassExports = objc_classes! {
+     }
+ }
+ 
++// [WSiOS patch]
++- (bool)isViewLoaded {
++    env.objc.borrow_mut::<UIViewControllerHostObject>(this).view != nil
++}
++
+ // Usually overridden by the application
+ - (())viewDidLoad {
+     log_dbg!("[(UIViewController*){:?} viewDidLoad]", this);
+-- 
+2.43.0
+
