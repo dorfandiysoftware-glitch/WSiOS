@@ -94,11 +94,20 @@ fn main() {
             ui.set_message("Downloading engine…".into());
             let (weak, dir) = (weak.clone(), eng_dir.clone());
             std::thread::spawn(move || {
+                let before = engine::installed(&dir).map(|m| m.version);
                 let result = engine::fetch_manifest(engine::DEFAULT_MANIFEST_URL)
                     .and_then(|m| engine::install(&dir, &m).map(|_| m.version));
                 let (label, ready) = engine_label(&dir);
                 let msg: SharedString = match result {
-                    Ok(v) => format!("Engine {v} installed.").into(),
+                    Ok(v) if before.as_deref() == Some(v.as_str()) => format!(
+                        "Already up to date: {v} is the newest published engine. \
+                         (A new build appears here only after its GitHub run finishes.)"
+                    )
+                    .into(),
+                    Ok(v) => match before {
+                        Some(b) => format!("Updated engine: {b} → {v}.").into(),
+                        None => format!("Engine {v} installed.").into(),
+                    },
                     Err(e) => e.to_string().into(),
                 };
                 let _ = weak.upgrade_in_event_loop(move |ui| {
